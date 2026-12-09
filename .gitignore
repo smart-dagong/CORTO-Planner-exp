@@ -1,4 +1,19 @@
+# Catkin build & devel artifacts (regenerated via catkin_make on Linux/ROS)
 build/
 devel/
+install/
+logs/
 .catkin_workspace
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
 .vscode/
+.idea/

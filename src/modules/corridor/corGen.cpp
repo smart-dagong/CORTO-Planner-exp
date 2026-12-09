@@ -1,12 +1,15 @@
 #include "corGen.hpp"
 #include "corridor_lbfgs.hpp"
 #include "lbfgs.hpp"
+#include "chrono"
 
 void corGen::init(ros::NodeHandle& nh) {
     nh.param("poly_degree", poly_degree_, 3);
     nh.param("is_LP", is_LP_, false);
     nh.param("MaxPointCloud", MaxPointCloud_, 1000);
     nh.param("n_sweep", n_sweep_, 10);
+    nh.param("corridor/decouple_prune_bins", decouple_prune_bins_, false);
+    nh.param("corridor/fixed_prune_bins", fixed_prune_bins_, 10);
     n_angles_ = 18;
     ellipse_axis_max = 2.0;
     eps_ = 1e-1;
@@ -161,11 +164,12 @@ Projection_data corGen::processPointCloud(std::string frame) {
     }
     int n_path = (int)path_samples.size();
 
-    int n_segments = n_sweep_ - 1;
+    int n_segments = decouple_prune_bins_ ? std::max(1, fixed_prune_bins_) : std::max(1, n_sweep_ - 1);
+    int n_prune_sweep = n_segments + 1;
     double total_len = spline_.getLength_3D();
-    std::vector<double> sweep_s(n_sweep_);
-    for (int i = 0; i < n_sweep_; ++i)
-        sweep_s[i] = i * total_len / std::max(1, n_sweep_ - 1);
+    std::vector<double> sweep_s(n_prune_sweep);
+    for (int i = 0; i < n_prune_sweep; ++i)
+        sweep_s[i] = i * total_len / std::max(1, n_prune_sweep - 1);
 
     const int K_per_bin = 8;
     struct BinEntry { double yz_norm; Eigen::Vector3d local; double s_val; };
@@ -291,8 +295,9 @@ Projection_data corGen::processPointCloud(std::string frame) {
     const double z_margin = 0.05;
 
     std::vector<int> z_eval_indices;
-    for (int sw = 0; sw < n_sweep_; ++sw) {
-        double s_sw = sw * total_len / std::max(1, n_sweep_ - 1);
+    int n_z_sweeps = decouple_prune_bins_ ? (std::max(1, fixed_prune_bins_) + 1) : n_sweep_;
+    for (int sw = 0; sw < n_z_sweeps; ++sw) {
+        double s_sw = sw * total_len / std::max(1, n_z_sweeps - 1);
         int best_idx = 0;
         double best_diff = 1e9;
         for (int j = 0; j < n_eval_; ++j) {
@@ -1290,4 +1295,68 @@ Eigen::Matrix3d corGen::PTF_at_s(double s, const ArcLengthSpline& spline) const 
         R.col(2) =  R.col(0).cross(R.col(1));
     }
     return R;
+}
+
+Projection_data corGen::prepareBenchmarkData(const ArcLengthSpline& spline) {
+    updateSpline(spline);
+    PTF_evaluate(spline);
+    return processPointCloud("PTF");
+}
+
+double corGen::solveOnceTimed(const Projection_data& proj_data, bool use_lbfgs, bool& success) {
+    auto t0 = std::chrono::steady_clock::now();
+    if (use_lbfgs) {
+        NLP_LBFGS(proj_data);
+    } else {
+        NLP(proj_data);
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    success = coeffs_.success;
+    if (coeffs_.success) {
+        coeffs_.volume = computeVolume(coeffs_);
+    }
+    return std::chrono::duration<double, std::milli>(t1 - t0).count();
+}
+
+void corGen::evaluateCorridorMetrics(const OptimizationResult& coeffs,
+                                     double& vol, double& min_r, double& avg_r) {
+    const auto& s_eval = spline_.getPathData().s;
+    vol = 0.0;
+    min_r = 1e9;
+    double r_sum = 0.0;
+    int valid_cnt = 0;
+
+    std::vector<double> areas(n_eval_, 0.0);
+    for (int i = 0; i < n_eval_; ++i) {
+        double s = s_eval(i);
+        std::vector<double> ce = polynomial_eval(s, coeffs, poly_degree_);
+        Eigen::Matrix2d P;
+        P << ce[0], ce[2], ce[2], ce[1];
+        Eigen::Vector2d pp(ce[3], ce[4]);
+        EllipseParameters ep = gen_ellipse_params(P, pp);
+        if (ep.width < 1e-6 || ep.height < 1e-6 ||
+            !std::isfinite(ep.width) || !std::isfinite(ep.height)) {
+            areas[i] = 0.0;
+            continue;
+        }
+        double w = std::min(ep.width, 2.0 * ellipse_axis_max);
+        double h = std::min(ep.height, 2.0 * ellipse_axis_max);
+        areas[i] = M_PI * w * h / 4.0;
+        double r_in = 0.5 * std::min(w, h);
+        min_r = std::min(min_r, r_in);
+        r_sum += r_in;
+        valid_cnt++;
+    }
+
+    for (int i = 0; i < n_eval_ - 1; ++i) {
+        double ds = s_eval(i + 1) - s_eval(i);
+        vol += 0.5 * (areas[i] + areas[i + 1]) * ds;
+    }
+
+    if (valid_cnt > 0) {
+        avg_r = r_sum / valid_cnt;
+    } else {
+        min_r = 0.0;
+        avg_r = 0.0;
+    }
 }

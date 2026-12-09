@@ -1,0 +1,10 @@
+scenario,method,succ,flight_time_s,flight_time_std,avg_speed_ms,avg_speed_std,clearance_m,com_time_ms
+sparse,Global,10/10,6.54,0.24,3.78,0.05,0.12,32.47
+sparse,Ours_m6,10/10,6.63,0.42,3.77,0.16,0.07,35.02
+sparse,Ours_m15,10/10,6.67,0.34,3.81,0.16,0.06,37.75
+medium,Global,10/10,6.33,0.23,3.79,0.09,0.18,43.47
+medium,Ours_m6,10/10,6.36,0.24,3.8,0.08,0.13,43.66
+medium,Ours_m15,10/10,6.38,0.27,3.77,0.12,0.15,42.96
+dense,Global,10/10,6.54,0.48,3.66,0.2,0.14,52.8
+dense,Ours_m6,10/10,6.46,0.37,3.64,0.13,0.11,49.85
+dense,Ours_m15,10/10,6.66,0.36,3.63,0.11,0.06,54.25

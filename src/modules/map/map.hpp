@@ -42,6 +42,9 @@ private:
 
     vector<ObsCylinder> cylinders_;
     vector<ObsCircle> circles_;
+    bool has_start_goal_ = false;
+    Vector3d start_world_ = Vector3d::Zero();
+    Vector3d goal_world_ = Vector3d::Zero();
 
 public:
     GridMap() {
@@ -120,4 +123,7 @@ public:
 
     const vector<ObsCylinder>& cylinders() const { return cylinders_; }
     const vector<ObsCircle>& circles() const { return circles_; }
+    bool has_start_goal() const { return has_start_goal_; }
+    const Vector3d& start_world() const { return start_world_; }
+    const Vector3d& goal_world() const { return goal_world_; }
 };

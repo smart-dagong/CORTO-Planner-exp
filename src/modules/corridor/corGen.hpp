@@ -83,6 +83,8 @@ private:
     int n_sectors_ = 18;
     int k_per_sector_ = 2;
     int max_per_bin_ = 32;
+    bool decouple_prune_bins_ = false;
+    int fixed_prune_bins_ = 10;
     ArcLengthSpline spline_;
     int n_sweep_ = 10;
     
@@ -140,6 +142,29 @@ public:
 
     OptimizationResult corGenerator(const ArcLengthSpline& spline);
     OptimizationResult corGeneratorPTF(const ArcLengthSpline& spline);
+
+    // 新增：修改分段数与多项式次数
+    void setParams(int n_segments, int poly_degree) {
+        n_sweep_ = n_segments + 1;   // 注意：m = n_sweep_ - 1，Global(m=1) 对应 n_sweep_=2
+        poly_degree_ = poly_degree;
+    }
+
+    // 新增：控制是否将点云裁剪分桶与走廊分段数解耦（保证不同 m 输入点集一致）
+    void setDecouplePruneBins(bool enable, int n_bins = 10) {
+        decouple_prune_bins_ = enable;
+        fixed_prune_bins_ = std::max(1, n_bins);
+    }
+
+    // 新增：准备固定的 PTF 标架与投影点云
+    Projection_data prepareBenchmarkData(const ArcLengthSpline& spline);
+
+    // 新增：仅对单次求解（L-BFGS 或 MOSEK SDP）精确计时，返回毫秒 (ms)
+    double solveOnceTimed(const Projection_data& proj_data, bool use_lbfgs, bool& success);
+
+    // 新增：计算论文 Table I 指标（Vol, MinR, AvgR）
+    void evaluateCorridorMetrics(const OptimizationResult& coeffs,
+                                 double& vol, double& min_r, double& avg_r);
+
 
     CorridorVisualization cor_vis(const OptimizationResult& coeffs, std::string frame);
     double computeVolume(const OptimizationResult& coeffs);

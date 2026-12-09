@@ -1,0 +1,10 @@
+density,method,succ,com_time_ms,vol_m3,min_r_m,avg_r_m,cont
+sparse,Global,10/10,12.2,12.83,0.3,0.36,yes
+sparse,Ours_m6,10/10,13.02,31.56,0.36,0.57,yes
+sparse,Ours_m15,10/10,13.76,46.1,0.39,0.7,yes
+medium,Global,10/10,16.93,21.29,0.29,0.44,yes
+medium,Ours_m6,10/10,17.59,56.88,0.3,0.78,yes
+medium,Ours_m15,10/10,18.25,52.32,0.31,0.76,yes
+dense,Global,10/10,29.49,13.69,0.3,0.38,yes
+dense,Ours_m6,10/10,30.12,28.59,0.35,0.54,yes
+dense,Ours_m15,10/10,30.46,30.92,0.36,0.6,yes

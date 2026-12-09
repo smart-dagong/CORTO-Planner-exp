@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<launch>
+    <arg name="use_rviz"     default="false"/>
+    <arg name="map_file"     default="$(find planner)/src/medium_obstacles.json"/>
+    <arg name="n_sweep"      default="16"/>
+    <arg name="max_vel"      default="10.0"/>
+    <arg name="max_acc"      default="5.0"/>
+    <arg name="auto_exit"    default="true"/>
+    <arg name="summary_csv"  default=""/>
+    <arg name="traj_csv"     default=""/>
+    <arg name="exp_tag"      default="run"/>
+
+    <node if="$(arg use_rviz)" name="rviz" pkg="rviz" type="rviz"
+          args="-d $(find planner)/rviz/rviz.rviz" output="screen" />
+
+    <node name="planner_node" pkg="planner" type="planner_node"
+          output="screen" required="true">
+        <param name="map_file"            value="$(arg map_file)"/>
+<param name="start_pos_x" value="2.0"/>
+<param name="start_pos_y" value="2.0"/>
+<param name="start_pos_z" value="1.0"/>
+<param name="goal_pos_x"  value="22.8"/>
+<param name="goal_pos_y"  value="13.0"/>
+<param name="goal_pos_z"  value="1.0"/>
+        <!-- 论文 Sec. V-D 高速配置: vmax = 10 m/s, amax = 5 m/s^2 -->
+        <param name="ref/max_velocity"    value="$(arg max_vel)"/>
+        <param name="ref/max_acceleration" value="$(arg max_acc)"/>
+        <param name="MaxPointCloud"       value="10000"/>
+        <param name="nmpc/maxVel"         value="$(arg max_vel)"/>
+        <param name="nmpc/real_maxVel"    value="$(arg max_vel)"/>
+        <param name="n_sweep"             value="$(arg n_sweep)"/>
+        <param name="poly_degree"         value="3"/>
+        <param name="frame"               value="PTF"/>
+        <param name="obstacle_inflation"  value="0.1"/>
+        <param name="auto_exit"           value="$(arg auto_exit)"/>
+        <param name="summary_csv"         value="$(arg summary_csv)"/>
+        <param name="traj_csv"            value="$(arg traj_csv)"/>
+        <param name="exp_tag"             value="$(arg exp_tag)"/>
+    </node>
+</launch>

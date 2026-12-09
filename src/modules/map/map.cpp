@@ -21,6 +21,20 @@ bool GridMap::read_json_file(const std::string& path) {
     std::fill(grid_map_.begin(), grid_map_.end(), false);
 
     cylinders_.clear();
+    circles_.clear();
+
+    has_start_goal_ = false;
+    if (j.contains("start") && j.contains("goal") && j["start"].size() >= 3 && j["goal"].size() >= 3) {
+        start_world_ = Vector3d(
+            j["start"][0].get<double>(),
+            j["start"][1].get<double>(),
+            j["start"][2].get<double>());
+        goal_world_ = Vector3d(
+            j["goal"][0].get<double>(),
+            j["goal"][1].get<double>(),
+            j["goal"][2].get<double>());
+        has_start_goal_ = true;
+    }
 
     double half_x = size_(0) / 2.0;
     double half_y = size_(1) / 2.0;

@@ -11,6 +11,8 @@
 #include "nmpc/nominal_nmpc_cor.hpp"
 #include "utility/utility.hpp"
 #include <chrono>
+#include <fstream>
+#include <iomanip>
 
 enum FSMState { WAIT_TARGET, PLAN_LOCAL, EXEC_TRAJ, GOAL_REACHED };
 
@@ -57,12 +59,16 @@ int main(int argc, char **argv){
     bool ref_use_jerk = true;
     int NV = 100;
 
-    // Replanning parameters
+    // Replanning parameters (configurable via ROS params for V2 experiments)
     double planning_horizon, replan_thresh, emergency_time, goal_tolerance;
-    planning_horizon = 8.0;
-    replan_thresh = 1.0;
-    emergency_time = 0.8;
-    goal_tolerance = 0.2;
+    nh.param("planning_horizon", planning_horizon, 12.0);
+    nh.param("replan_thresh", replan_thresh, 1.0);
+    nh.param("emergency_time", emergency_time, 0.8);
+    nh.param("goal_tolerance", goal_tolerance, 0.35);
+    bool fix_socp_v2 = false;
+    nh.param("fix_socp_v2", fix_socp_v2, false);
+    bool use_json_endpoints = false;
+    nh.param("use_json_endpoints", use_json_endpoints, false);
     double goal_z_offset = 0.0;
 
     double obstacle_inflation = 0.0;
@@ -73,8 +79,24 @@ int main(int argc, char **argv){
 
     GridMap gridmap;
     gridmap.read_json_file(map_path);
-    ROS_INFO("Loaded JSON map: %s", map_path.c_str());
+    
+    bool auto_exit = false;
+    std::string summary_csv = "", traj_csv = "", exp_tag = "";
+    nh.param("auto_exit", auto_exit, false);
+    nh.param<std::string>("summary_csv", summary_csv, "");
+    nh.param<std::string>("traj_csv", traj_csv, "");
+    nh.param<std::string>("exp_tag", exp_tag, "default");
+
+    // 用膨胀=0 的原始地图建 KDTree，计算真实 Clearance
+    gridmap.update_grid_map(0.0, false);
+    RosInterface ros_inte(gridmap.size());   // 把原来第92行的 ros_inte 提前到这里
+    pcl::PointCloud<pcl::PointXYZ> raw_cloud = ros_inte.grid_to_cloud(gridmap);
+    pcl::KdTreeFLANN<pcl::PointXYZ> raw_kdtree;
+    bool raw_kdtree_ok = !raw_cloud.empty();
+    if (raw_kdtree_ok) raw_kdtree.setInputCloud(raw_cloud.makeShared());
+
     gridmap.update_grid_map(obstacle_inflation, false);
+    ROS_INFO("Loaded JSON map: %s", map_path.c_str());
 
     int MaxPathN = 5;
     std::vector<corGen> corridor_gen(MaxPathN);
@@ -89,7 +111,7 @@ int main(int argc, char **argv){
     int active_cor_pool = 0;
 
     Vector3d map_size = gridmap.size();
-    RosInterface ros_inte(map_size);
+
     ros::Duration(2.0).sleep();
 
     ros_inte.publish_map_surface(gridmap);
@@ -102,20 +124,26 @@ int main(int argc, char **argv){
     topo_prm->setGridMap(&gridmap);
     topo_prm->init(nh);
 
-    double start_pos_x, start_pos_y, start_pos_z;
-    nh.getParam("start_pos_x", start_pos_x);
-    nh.getParam("start_pos_y", start_pos_y);
-    nh.getParam("start_pos_z", start_pos_z);
-    Vector3d start_pos(start_pos_x, start_pos_y, start_pos_z);
+    Vector3d start_pos;
+    Vector3d launch_goal;
     const Vector3d map_origin(-map_size(0) / 2.0, -map_size(1) / 2.0, -0.01);
-    start_pos += map_origin;
+    if (use_json_endpoints && gridmap.has_start_goal()) {
+        start_pos = gridmap.start_world();
+        launch_goal = gridmap.goal_world();
+        ROS_INFO("Using JSON start/goal directly.");
+    } else {
+        double start_pos_x = 1.0, start_pos_y = 1.0, start_pos_z = 0.5;
+        nh.param("start_pos_x", start_pos_x, 1.0);
+        nh.param("start_pos_y", start_pos_y, 1.0);
+        nh.param("start_pos_z", start_pos_z, 0.5);
+        start_pos = Vector3d(start_pos_x, start_pos_y, start_pos_z) + map_origin;
 
-    double goal_pos_x, goal_pos_y, goal_pos_z;
-    nh.param("goal_pos_x", goal_pos_x, 13.0);
-    nh.param("goal_pos_y", goal_pos_y, -3.0);
-    nh.param("goal_pos_z", goal_pos_z, 1.0);
-    Vector3d launch_goal(goal_pos_x, goal_pos_y, goal_pos_z);
-    launch_goal += map_origin;
+        double goal_pos_x = 13.0, goal_pos_y = -3.0, goal_pos_z = 1.0;
+        nh.param("goal_pos_x", goal_pos_x, 13.0);
+        nh.param("goal_pos_y", goal_pos_y, -3.0);
+        nh.param("goal_pos_z", goal_pos_z, 1.0);
+        launch_goal = Vector3d(goal_pos_x, goal_pos_y, goal_pos_z) + map_origin;
+    }
 
     geometry_msgs::PoseStamped::ConstPtr nav_goal_msg;
     ros::Subscriber goal_sub = nh.subscribe<geometry_msgs::PoseStamped>(
@@ -162,7 +190,8 @@ int main(int argc, char **argv){
     std::atomic<bool> new_plan_ready{false};
 
     double replan_latency_ema = 0.05;
-    double stitch_tolerance = 0.5;
+    double stitch_tolerance = 1.5;
+    nh.param("stitch_tolerance", stitch_tolerance, 1.5);
 
     Eigen::Matrix<double, NominalQuadDynamic::x_dim_, 1> x0;
     x0 << start_pos(0), start_pos(1), start_pos(2),
@@ -188,6 +217,21 @@ int main(int argc, char **argv){
     int replan_count = 0;
     int consecutive_fails = 0;
     const int MAX_CONSECUTIVE_FAILS = 50;
+
+    double sim_flight_time = 0.0;
+    double min_clearance = 1e9;
+    double speed_sum = 0.0;
+    int speed_cnt = 0;
+    double replan_ms_sum = 0.0;
+    int replan_ms_cnt = 0;
+    bool reached_goal = false;
+    const double MAX_SIM_TIME = 25.0;  // 防止极端情况卡死
+
+    std::ofstream traj_ofs;
+    if (!traj_csv.empty()) {
+        traj_ofs.open(traj_csv);
+        traj_ofs << "time,speed,clearance,x,y,z\n";
+    }
 
     while (ros::ok()) {
 
@@ -305,10 +349,13 @@ int main(int argc, char **argv){
             vector<vector<Eigen::Vector3d>> filtered_spline_paths;
             std::vector<int> valid_indices;
             vector<std::thread> opt_threads;
+            double w1_init = fix_socp_v2
+                ? std::min(v_start_val * v_start_val, std::max(0.0, MAX_VEL * MAX_VEL - 1e-3))
+                : v_start_val;
             for (size_t i = 0; i < splines.size(); ++i) {
-                opt_threads.push_back(std::thread([&ref_traj_opts, i, &splines, MAX_VEL, MAX_ACC, MAX_JERK, NV, v_start_val, ref_use_jerk]() {
+                opt_threads.push_back(std::thread([&ref_traj_opts, i, &splines, MAX_VEL, MAX_ACC, MAX_JERK, NV, w1_init, ref_use_jerk]() {
                     RefTrajOpt ref_traj_opt;
-                    ref_traj_opt.socp_interface(NV, v_start_val, 0.0, splines[i], MAX_VEL, MAX_ACC, ref_use_jerk, MAX_JERK);
+                    ref_traj_opt.socp_interface(NV, w1_init, 0.0, splines[i], MAX_VEL, MAX_ACC, ref_use_jerk, MAX_JERK);
                     ref_traj_opts[i] = ref_traj_opt;
                 }));
             }
@@ -421,6 +468,8 @@ int main(int argc, char **argv){
                 }
 
                 if (ready_plan.valid) {
+                    replan_ms_sum += ready_plan.replan_ms;
+                    replan_ms_cnt++;
                     const double stitch_err = (x0.head<3>() - ready_plan.stitch_point).norm();
                     replan_latency_ema = 0.9 * replan_latency_ema + 0.1 * (ready_plan.replan_ms / 1000.0);
                     replan_latency_ema = std::max(dt, replan_latency_ema);
@@ -456,6 +505,7 @@ int main(int argc, char **argv){
 
             double dist_to_goal = (final_goal - x0.head<3>()).norm();
             if (dist_to_goal < goal_tolerance) {
+                reached_goal = true;
                 ROS_INFO("[FSM] GOAL_REACHED!");
                 fsm_state = GOAL_REACHED;
                 break;
@@ -546,10 +596,13 @@ int main(int argc, char **argv){
                     vector<vector<Eigen::Vector3d>> filt_paths;
                     std::vector<int> vidx;
 
+                    double w1_snap = fix_socp_v2
+                        ? std::min(snap_v * snap_v, std::max(0.0, MAX_VEL * MAX_VEL - 1e-3))
+                        : snap_v;
                     vector<std::thread> ot;
                     for (size_t i = 0; i < sp_splines.size(); ++i) {
-                        ot.push_back(std::thread([&rtos, i, &sp_splines, MAX_VEL, MAX_ACC, MAX_JERK, NV, snap_v, ref_use_jerk]() {
-                            RefTrajOpt r; r.socp_interface(NV, snap_v, 0.0, sp_splines[i], MAX_VEL, MAX_ACC, ref_use_jerk, MAX_JERK);
+                        ot.push_back(std::thread([&rtos, i, &sp_splines, MAX_VEL, MAX_ACC, MAX_JERK, NV, w1_snap, ref_use_jerk]() {
+                            RefTrajOpt r; r.socp_interface(NV, w1_snap, 0.0, sp_splines[i], MAX_VEL, MAX_ACC, ref_use_jerk, MAX_JERK);
                             rtos[i] = r;
                         }));
                     }
@@ -724,6 +777,30 @@ int main(int argc, char **argv){
             Eigen::Vector3d vel(x0(VX), x0(VY), x0(VZ));
             ros_inte.publish_vel(vel, q);
             ros_inte.publish_odom(x0.head<3>(), q, vel);
+            sim_flight_time += dt;
+double spd = vel.norm();
+speed_sum += spd;
+speed_cnt++;
+
+double cur_clr = 1e9;
+if (raw_kdtree_ok) {
+    pcl::PointXYZ qpt(x0(PX), x0(PY), x0(PZ));
+    std::vector<int> idx(1);
+    std::vector<float> d2(1);
+    if (raw_kdtree.nearestKSearch(qpt, 1, idx, d2) > 0) {
+        cur_clr = std::sqrt(d2[0]);
+        min_clearance = std::min(min_clearance, cur_clr);
+    }
+}
+if (traj_ofs.is_open()) {
+    traj_ofs << std::fixed << std::setprecision(4)
+             << sim_flight_time << "," << spd << "," << cur_clr << ","
+             << x0(PX) << "," << x0(PY) << "," << x0(PZ) << "\n";
+}
+if (sim_flight_time >= MAX_SIM_TIME) {
+    fsm_state = GOAL_REACHED;
+    break;
+}
             ros_inte.publish_control(u0);
 
             // Publish colored local point cloud within sensing range
@@ -746,12 +823,29 @@ int main(int argc, char **argv){
             break;
         }
 
-        case GOAL_REACHED: {
-            ros_inte.publish_stop();
-            fsm_state = WAIT_TARGET;
-            break;
-        }
+case GOAL_REACHED: {
+    ros_inte.publish_stop();
+    double avg_spd = (speed_cnt > 0) ? (speed_sum / speed_cnt) : 0.0;
+    double avg_com_ms = (replan_ms_cnt > 0) ? (replan_ms_sum / replan_ms_cnt) : 0.0;
+    ROS_INFO("[EXP2] tag=%s success=%d time=%.2fs avg_spd=%.2fm/s clr=%.3fm com=%.2fms",
+             exp_tag.c_str(), reached_goal ? 1 : 0, sim_flight_time,
+             avg_spd, min_clearance, avg_com_ms);
 
+    if (!summary_csv.empty()) {
+        std::ofstream ofs(summary_csv, std::ios::app);
+        ofs << exp_tag << "," << (reached_goal ? 1 : 0) << ","
+            << sim_flight_time << "," << avg_spd << ","
+            << min_clearance << "," << avg_com_ms << "\n";
+    }
+    if (traj_ofs.is_open()) traj_ofs.close();
+
+    if (auto_exit) {
+        ros::shutdown();
+        return 0;
+    }
+    fsm_state = WAIT_TARGET;
+    break;
+}
         }
 
         ros::spinOnce();

@@ -1,0 +1,4 @@
+scenario,planner,success_pct,flight_time,avg_speed,clearance_m,online_t_ms
+sparse,ours,100.0,7.30 ± 3.93,4.56 ± 0.63,0.21,35.2
+medium,ours,90.0,8.39 ± 2.31,3.76 ± 0.36,0.08,48.4
+dense,ours,100.0,9.24 ± 3.34,3.99 ± 0.45,0.06,66.8
