@@ -3,17 +3,24 @@
 
 /**
  * @file corridor_lbfgs_a2.hpp
- * @brief 创新点 A2：对数行列式体积代理目标（Log-Det Volume Surrogate）与
- *        局部间隙引导解析热初始化（Clearance-Guided Analytical Warm Initialization）
+ * @brief 创新点 A2（优化版）：非负对数行列式增广体积代理目标（Non-Negative Augmented Log-Det）与
+ *        控制点粒度局部间隙引导解析热初始化（Control-Point Clearance-Guided Warm Initialization）
  *
  * 设计原则：
  *   1. 独立命名空间 corridor_lbfgs_a2，完全不修改原版 corridor_lbfgs.hpp 与 corGen.cpp；
- *   2. 复用原版 Cholesky 下三角正定参数化与分段 C^1 连续控制点链式展开/反向传播机制；
- *   3. 支持 4 种严格可控的消融模式：
- *        - BASELINE    : 原版 Trace(E) 目标 + 常数冷启动 (l11=l22=3.0)
- *        - A2_INIT     : 原版 Trace(E) 目标 + 局部间隙引导热初始化
- *        - A2_LOGDET   : 对数行列式混合体积目标 + 弧长尺度归一化 + 常数冷启动
- *        - A2_FULL     : 对数行列式混合体积目标 + 局部间隙引导热初始化（完整创新方案）
+ *   2. 体积目标采用严格非负的迹-对数行列式增广形式：
+ *        J_vol(E_i) = w_tr * tr(E_i) + w_det * log( det(E_i) / eps^2 ) >= 0
+ *      - 保留 w_tr = 1.0 对短半轴的强保护（防止局部瓶颈 MinR 塌陷），同时保持海森矩阵良态；
+ *      - 叠加非负 log(det(E_i)/eps^2) 增强中大半径区域（0.7~2.0 m）的截面积扩张梯度，
+ *        且保证目标值恒非负，避免 L-BFGS 相对早停判据 |f'-f|/max(1,|f|) 失真；
+ *   3. 热初始化采用 Greville 弧长坐标对应的控制点局部窗口最小间隙 + 一阶平滑，
+ *      解决低分段（m=6）长区间被单个障碍物拖累的问题，且保持三阶段温和罚调度与充足迭代上限，
+ *      依靠 L-BFGS 自身早停实现收敛加速。
+ *   4. 支持 4 组严格可控的消融模式：
+ *        - baseline  : 原版 Trace(E) 目标 + 常数冷启动 (l11=l22=3.0)
+ *        - init      : 原版 Trace(E) 目标 + 控制点粒度局部间隙引导热初始化
+ *        - logdet    : 非负对数行列式增广体积目标 + 常数冷启动
+ *        - full      : 非负对数行列式增广体积目标 + 控制点粒度局部间隙引导热初始化
  */
 
 #include <Eigen/Eigen>
@@ -53,16 +60,16 @@ inline double dsmoothAbs(double x, double mu = 1e-3) {
 // ============================ A2 配置结构体 ============================
 
 struct A2Config {
-    bool use_logdet_obj = true;     // 是否启用对数行列式体积代理目标与分段尺度归一化
-    bool use_warm_init  = true;     // 是否启用局部障碍物间隙引导的解析热初始化
+    bool use_logdet_obj = true;     // 是否启用非负对数行列式增广体积代理目标
+    bool use_warm_init  = true;     // 是否启用控制点粒度局部间隙引导解析热初始化
 
-    double w_det        = 1.8;      // 对数行列式项 log(det(E)) 权重（主导椭圆面积最大化）
-    double w_tr         = 0.15;     // 轻度迹正则 tr(E) 权重（保证各向同性与良好条件数）
-    double w_delta      = 0.35;     // 偏心项 delta 权重（较基线 1.0 放宽，增强单侧避障偏心扩张）
+    double w_det        = 0.60;     // 非负对数行列式增益项 log(det(E)/eps^2) 权重
+    double w_tr         = 1.00;     // 完整保留迹正则 tr(E) 权重（保护短半轴 MinR 与局部凸性）
+    double w_delta      = 0.85;     // 偏心项权重（在保持收敛稳定前提下适度增强单侧偏移能力）
     double w_smooth     = 1e-2;     // 控制点平滑项基础权重
-    double warm_safety  = 0.85;     // 热初始化安全收缩系数（r0 = 0.85 * r_min_seg）
-    double r_init_min   = 0.25;     // 热初始化半径下限 (m)
-    double r_init_max   = 1.80;     // 热初始化半径上限 (m)
+    double warm_safety  = 0.92;     // 热初始化安全系数（r0 = warm_safety * r_min_local）
+    double r_init_min   = 0.33;     // 热初始化半径下限（不低于基线冷启动半径 0.33 m）
+    double r_init_max   = 1.85;     // 热初始化半径上限 (m)
 
     static A2Config fromMode(const std::string& mode) {
         A2Config cfg;
@@ -115,15 +122,15 @@ struct CorridorProblemA2 {
     double w_obs    = 1e4;
     double w_zp     = 1e4;
     double w_smooth = 1e-2;
-    double w_delta  = 0.35;
+    double w_delta  = 0.85;
     double eps_psd  = 0.1;
 
     // A2 体积目标参数
     bool   use_logdet_obj = true;
-    double w_det          = 1.8;
-    double w_tr           = 0.15;
+    double w_det          = 0.60;
+    double w_tr           = 1.00;
 
-    // 统计计数器（mutable 以便在 const 评估回调中累加）
+    // 统计计数器
     mutable int eval_counter = 0;
     mutable int iter_counter = 0;
 
@@ -244,14 +251,14 @@ struct CorridorProblemA2 {
         auto ctrl  = [&](int p) -> double* { return all_ctrl.data() + p * cp_total; };
         auto gctrl = [&](int p) -> double* { return grad_ctrl.data() + p * cp_total; };
 
-        // 分段数尺度归一化因子：
-        // 在 A2 模式下以 m=6 为能量基准归一化，消除 m=15 时控制点数量膨胀导致与障碍罚项失衡的问题
-        const double seg_scale = use_logdet_obj ? (6.0 / std::max(1, n_segments)) : 1.0;
+        const double eps_sq = eps_psd * eps_psd;
+        const double inv_eps_sq = 1.0 / eps_sq;
 
         // 1. 走廊截面积体积代理项：
         //    Baseline: sum_i (a_i + b_i)
-        //    A2      : seg_scale * sum_i [ w_det * log(det(E_i)) + w_tr * (a_i + b_i) ]
-        //    其中 det(E_i) = a_i * b_i - c_i^2 = eps^2 + eps*(l11^2 + l21^2 + l22^2) + l11^2 * l22^2 > 0
+        //    A2      : sum_i [ w_tr * (a_i + b_i) + w_det * log(det(E_i) / eps^2) ]
+        //    其中 det(E_i) / eps^2 = 1 + (l11^2 + l21^2 + l22^2)/eps + (l11^2 * l22^2)/eps^2 >= 1
+        //    故 log(det(E_i) / eps^2) 恒 >= 0，目标严格非负且在开阔区提供更强的面积扩张梯度。
         for (int i = 0; i < cp_total; ++i) {
             const double l11r = ctrl(0)[i], l21v = ctrl(1)[i], l22r = ctrl(2)[i];
             const double l11  = softplus(l11r), l22  = softplus(l22r);
@@ -265,19 +272,17 @@ struct CorridorProblemA2 {
             const double b_v = eps_psd + l21_sq + l22_sq;
 
             if (use_logdet_obj) {
-                const double det_e = eps_psd * eps_psd
+                const double det_e = eps_sq
                                    + eps_psd * (l11_sq + l21_sq + l22_sq)
                                    + l11_sq * l22_sq;
                 const double inv_det = 1.0 / det_e;
 
-                cost += seg_scale * (w_det * std::log(det_e) + w_tr * (a_v + b_v));
+                cost += w_tr * (a_v + b_v) + w_det * std::log(det_e * inv_eps_sq);
 
-                const double coeff_det = seg_scale * w_det * inv_det;
-                const double coeff_tr  = seg_scale * w_tr;
-
-                gctrl(0)[i] += (coeff_det * 2.0 * l11 * (eps_psd + l22_sq) + coeff_tr * 2.0 * l11) * dl11;
-                gctrl(1)[i] += (coeff_det * 2.0 * eps_psd * l21v           + coeff_tr * 2.0 * l21v);
-                gctrl(2)[i] += (coeff_det * 2.0 * l22 * (eps_psd + l11_sq) + coeff_tr * 2.0 * l22) * dl22;
+                const double coeff_det = w_det * inv_det;
+                gctrl(0)[i] += (w_tr * 2.0 * l11 + coeff_det * 2.0 * l11 * (eps_psd + l22_sq)) * dl11;
+                gctrl(1)[i] += (w_tr * 2.0 * l21v + coeff_det * 2.0 * eps_psd * l21v);
+                gctrl(2)[i] += (w_tr * 2.0 * l22 + coeff_det * 2.0 * l22 * (eps_psd + l11_sq)) * dl22;
             } else {
                 cost += a_v + b_v;
                 gctrl(0)[i] += 2.0 * l11 * dl11;
@@ -287,26 +292,24 @@ struct CorridorProblemA2 {
         }
 
         // 2. 偏心与正则项 delta = l31^2 + l32^2 + l33^2
-        const double w_delta_eff = seg_scale * w_delta;
         for (int i = 0; i < cp_total; ++i) {
             const double l31v = ctrl(3)[i], l32v = ctrl(4)[i], l33r = ctrl(5)[i];
             const double l33  = softplus(l33r), dl33 = dsoftplus(l33r);
 
             const double delta_v = l31v * l31v + l32v * l32v + l33 * l33;
-            cost += w_delta_eff * delta_v;
+            cost += w_delta * delta_v;
 
-            gctrl(3)[i] += w_delta_eff * 2.0 * l31v;
-            gctrl(4)[i] += w_delta_eff * 2.0 * l32v;
-            gctrl(5)[i] += w_delta_eff * 2.0 * l33 * dl33;
+            gctrl(3)[i] += w_delta * 2.0 * l31v;
+            gctrl(4)[i] += w_delta * 2.0 * l32v;
+            gctrl(5)[i] += w_delta * 2.0 * l33 * dl33;
         }
 
-        // 3. 控制点平滑项（A2 下按 seg_scale 归一化，防止高分段过平滑）
-        const double w_smooth_eff = seg_scale * w_smooth;
+        // 3. 控制点平滑项
         for (int p = 0; p < 6; ++p) {
             for (int i = 0; i < cp_total - 1; ++i) {
                 const double diff = ctrl(p)[i + 1] - ctrl(p)[i];
-                cost += w_smooth_eff * smoothAbs(diff);
-                const double ds = w_smooth_eff * dsmoothAbs(diff);
+                cost += w_smooth * smoothAbs(diff);
+                const double ds = w_smooth * dsmoothAbs(diff);
                 gctrl(p)[i]     -= ds;
                 gctrl(p)[i + 1] += ds;
             }
@@ -459,12 +462,15 @@ inline int checkViolationsA2(const CorridorProblemA2& prob,
 }
 
 /**
- * @brief 局部间隙引导解析热初始化
+ * @brief 控制点粒度局部间隙引导解析热初始化
  *
- * 原理：统计每个走廊分段（含相邻半段平滑缓冲）内最近投影障碍物及上下平面的径向距离 r_min[seg]，
- * 将每段 Cholesky 对角控制点直接初始化为满足安全内切半径 r0 = warm_safety * r_min[seg] 的解析值：
- *   l11_init = l22_init = softplus^{-1}( sqrt( max(1 / r0^2 - eps_psd, 0.05) ) )
- * 使 L-BFGS 从接近可行边界的合理尺度出发，显著缩短膨胀迭代次数。
+ * 原理：
+ *   1. 为每个自由控制点 j 计算其对应的 Greville 弧长坐标 s_free[j]；
+ *   2. 在有界局部窗口 |s - s_free[j]| <= min(1.5 m, 0.75 * seg_len) 内统计最近投影障碍物及
+ *      上下平面距离 r_min[j]，避免长分段（如 m=6）内单个障碍物压低整段初值；
+ *   3. 对 r_min 序列执行一次 3 点加权平滑 [0.25, 0.5, 0.25]，消除段间 C^1 展开导数尖峰；
+ *   4. 解析映射为 Cholesky 对角初值 l11 = l22 = inv_softplus(sqrt(max(1/r0^2 - eps, 0.05)))，
+ *      且保证 r0 >= r_init_min (0.33 m)，使初值既位于可行域附近又不低于基线冷启动半径。
  */
 inline double initClearanceGuided(const CorridorProblemA2& prob,
                                   const Projection_data& proj_data,
@@ -475,65 +481,69 @@ inline double initClearanceGuided(const CorridorProblemA2& prob,
     const int dp1   = deg + 1;
     const int dm1   = deg - 1;
     const int nfp   = prob.n_free_per_param();
-    const double seg_len = prob.total_arc_length / std::max(1, n_seg);
+    const double seg_len  = prob.total_arc_length / std::max(1, n_seg);
+    const double win_half = std::min(1.5, 0.75 * seg_len);
 
-    std::vector<double> seg_rmin(n_seg, cfg.r_init_max);
+    // 1. 计算每个自由控制点对应的 Greville 弧长坐标
+    std::vector<double> s_free(nfp, 0.0);
+    for (int k = 0; k < dp1; ++k) {
+        s_free[k] = (static_cast<double>(k) / std::max(1, deg)) * seg_len;
+    }
+    for (int seg = 1; seg < n_seg; ++seg) {
+        const int fi = dp1 + dm1 * (seg - 1);
+        for (int k = 0; k < dm1; ++k) {
+            s_free[fi + k] = seg * seg_len
+                           + (static_cast<double>(k + 2) / std::max(1, deg)) * seg_len;
+        }
+    }
 
-    auto updateSegRmin = [&](double y, double z, double s_val) {
+    // 2. 扫描投影障碍物点云与上下边界平面，求每个自由控制点局部窗口的最小径向距离
+    std::vector<double> cp_rmin(nfp, cfg.r_init_max);
+
+    auto updateWindow = [&](double y, double z, double s_val) {
         const double r = std::sqrt(y * y + z * z);
-        // 同步影响所在段及距离边界半段范围内的邻段，保证段间初值平滑过渡
-        const int seg_c = std::min(n_seg - 1, std::max(0, (int)(s_val / seg_len)));
-        seg_rmin[seg_c] = std::min(seg_rmin[seg_c], r);
-        const double local_t = (s_val - seg_c * seg_len) / seg_len;
-        if (local_t < 0.25 && seg_c > 0) {
-            seg_rmin[seg_c - 1] = std::min(seg_rmin[seg_c - 1], r);
-        } else if (local_t > 0.75 && seg_c + 1 < n_seg) {
-            seg_rmin[seg_c + 1] = std::min(seg_rmin[seg_c + 1], r);
+        for (int j = 0; j < nfp; ++j) {
+            if (std::abs(s_val - s_free[j]) <= win_half) {
+                if (r < cp_rmin[j]) cp_rmin[j] = r;
+            }
         }
     };
 
     for (size_t i = 0; i < proj_data.pruned_cloud_pos.size(); ++i) {
-        updateSegRmin(proj_data.pruned_cloud_pos[i](1),
-                      proj_data.pruned_cloud_pos[i](2),
-                      proj_data.s_cloud[i]);
+        updateWindow(proj_data.pruned_cloud_pos[i](1),
+                     proj_data.pruned_cloud_pos[i](2),
+                     proj_data.s_cloud[i]);
     }
     for (size_t i = 0; i < proj_data.z_plane_pts.size(); ++i) {
-        updateSegRmin(proj_data.z_plane_pts[i].x(),
-                      proj_data.z_plane_pts[i].y(),
-                      proj_data.z_plane_s[i]);
+        updateWindow(proj_data.z_plane_pts[i].x(),
+                     proj_data.z_plane_pts[i].y(),
+                     proj_data.z_plane_s[i]);
     }
 
-    // 计算每个分段的目标初值
-    std::vector<double> seg_lraw(n_seg, 0.0);
+    // 3. 轻度 3 点平滑，确保 C^1 相邻控制点展开平稳无过冲
+    std::vector<double> smooth_r(nfp, 0.0);
+    for (int j = 0; j < nfp; ++j) {
+        const double r_prev = (j > 0) ? cp_rmin[j - 1] : cp_rmin[j];
+        const double r_next = (j + 1 < nfp) ? cp_rmin[j + 1] : cp_rmin[j];
+        smooth_r[j] = 0.25 * r_prev + 0.50 * cp_rmin[j] + 0.25 * r_next;
+    }
+
+    // 4. 解析写入 Cholesky 自由变量初值
+    x.setZero();
+    const double init_l33 = inv_softplus(0.45);
     double r_sum = 0.0;
-    for (int seg = 0; seg < n_seg; ++seg) {
-        double r0 = cfg.warm_safety * seg_rmin[seg];
+    for (int j = 0; j < nfp; ++j) {
+        double r0 = cfg.warm_safety * smooth_r[j];
         r0 = std::max(cfg.r_init_min, std::min(cfg.r_init_max, r0));
         r_sum += r0;
         const double diag_sq = std::max(1.0 / (r0 * r0) - prob.eps_psd, 0.05);
-        seg_lraw[seg] = inv_softplus(std::sqrt(diag_sq));
+        const double l_raw   = inv_softplus(std::sqrt(diag_sq));
+        x[0 * nfp + j] = l_raw;
+        x[2 * nfp + j] = l_raw;
+        x[5 * nfp + j] = init_l33;
     }
 
-    x.setZero();
-    const double init_l33 = inv_softplus(0.35);
-
-    // 写入第 0 段的 (degree + 1) 个自由控制点
-    for (int k = 0; k < dp1; ++k) {
-        x[0 * nfp + k] = seg_lraw[0];
-        x[2 * nfp + k] = seg_lraw[0];
-        x[5 * nfp + k] = init_l33;
-    }
-    // 写入后续各段的 (degree - 1) 个自由控制点
-    for (int seg = 1; seg < n_seg; ++seg) {
-        const int fi = dp1 + dm1 * (seg - 1);
-        for (int k = 0; k < dm1; ++k) {
-            x[0 * nfp + fi + k] = seg_lraw[seg];
-            x[2 * nfp + fi + k] = seg_lraw[seg];
-            x[5 * nfp + fi + k] = init_l33;
-        }
-    }
-
-    return r_sum / std::max(1, n_seg);
+    return r_sum / std::max(1, nfp);
 }
 
 // ============================ A2 统一求解入口 ============================
@@ -618,31 +628,23 @@ inline OptimizationResult solveCorridorA2(const Projection_data& proj_data,
         }
         prob.precompute();
 
+        // 保持与基线一致的温和三阶段罚调度 {1e3, 1e4, 1e5}，保证单侧障碍物处偏心充分演化；
+        // 热初始化通过更优起点自然触发 L-BFGS 早停提速，而非过早硬截断迭代。
         double penalty_stages[3] = {1e3, 1e4, 1e5};
         int    iter_stages[3]    = {30, 40, 30};
 
         if (cfg.use_warm_init) {
-            // 热初始化已接近可行最优域：采用更高起始罚系数与更精简的迭代预算加速收敛
-            penalty_stages[0] = 2e3;
-            penalty_stages[1] = 2e4;
-            penalty_stages[2] = 1e5;
-            iter_stages[0]    = 18;
-            iter_stages[1]    = 24;
-            iter_stages[2]    = 18;
+            iter_stages[0] = 25;
+            iter_stages[1] = 35;
+            iter_stages[2] = 25;
         }
         if (refine > 0) {
             penalty_stages[0] = 1e4;
             penalty_stages[1] = 1e5;
             penalty_stages[2] = 1e6;
-            if (cfg.use_warm_init) {
-                iter_stages[0] = 14;
-                iter_stages[1] = 20;
-                iter_stages[2] = 14;
-            } else {
-                iter_stages[0] = 20;
-                iter_stages[1] = 30;
-                iter_stages[2] = 20;
-            }
+            iter_stages[0] = cfg.use_warm_init ? 16 : 20;
+            iter_stages[1] = cfg.use_warm_init ? 24 : 30;
+            iter_stages[2] = cfg.use_warm_init ? 16 : 20;
         }
 
         for (int stage = 0; stage < 3; ++stage) {
