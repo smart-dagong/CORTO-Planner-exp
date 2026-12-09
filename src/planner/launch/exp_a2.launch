@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<launch>
+    <!-- 创新点 A2（对数行列式体积目标 + 间隙引导热初始化）独立闭环对比实验 Launch -->
+    <arg name="use_rviz"            default="false"/>
+    <arg name="map_file"            default="$(find planner)/src/medium_obstacles.json"/>
+    <arg name="use_json_endpoints"  default="true"/>
+    <arg name="a2_mode"             default="full"/>   <!-- baseline | init | logdet | full -->
+    <arg name="n_sweep"             default="7"/>
+    <arg name="poly_degree"         default="3"/>
+    <arg name="max_vel"             default="5.0"/>
+    <arg name="max_acc"             default="5.0"/>
+    <arg name="planning_horizon"    default="14.0"/>
+    <arg name="replan_thresh"       default="1.0"/>
+    <arg name="stitch_tolerance"    default="1.5"/>
+    <arg name="goal_tolerance"      default="0.35"/>
+    <arg name="fix_socp_v2"         default="true"/>
+    <arg name="decouple_prune_bins" default="true"/>
+    <arg name="fixed_prune_bins"    default="10"/>
+    <arg name="auto_exit"           default="true"/>
+    <arg name="summary_csv"         default=""/>
+    <arg name="traj_csv"            default=""/>
+    <arg name="exp_tag"             default="a2_run"/>
+
+    <node if="$(arg use_rviz)" name="rviz" pkg="rviz" type="rviz"
+          args="-d $(find planner)/rviz/rviz.rviz" output="screen" />
+
+    <node name="planner_node_a2" pkg="planner" type="planner_node_a2"
+          output="screen" required="true">
+        <param name="map_file"                     value="$(arg map_file)"/>
+        <param name="use_json_endpoints"           value="$(arg use_json_endpoints)"/>
+        <param name="a2_mode"                      value="$(arg a2_mode)"/>
+        <param name="ref/max_velocity"             value="$(arg max_vel)"/>
+        <param name="ref/max_acceleration"         value="$(arg max_acc)"/>
+        <param name="MaxPointCloud"                value="10000"/>
+        <param name="nmpc/maxVel"                  value="$(arg max_vel)"/>
+        <param name="nmpc/real_maxVel"             value="$(arg max_vel)"/>
+        <param name="n_sweep"                      value="$(arg n_sweep)"/>
+        <param name="poly_degree"                  value="$(arg poly_degree)"/>
+        <param name="frame"                        value="PTF"/>
+        <param name="obstacle_inflation"           value="0.1"/>
+        <param name="planning_horizon"             value="$(arg planning_horizon)"/>
+        <param name="replan_thresh"                value="$(arg replan_thresh)"/>
+        <param name="stitch_tolerance"             value="$(arg stitch_tolerance)"/>
+        <param name="goal_tolerance"               value="$(arg goal_tolerance)"/>
+        <param name="fix_socp_v2"                  value="$(arg fix_socp_v2)"/>
+        <param name="corridor/decouple_prune_bins" value="$(arg decouple_prune_bins)"/>
+        <param name="corridor/fixed_prune_bins"    value="$(arg fixed_prune_bins)"/>
+        <param name="auto_exit"                    value="$(arg auto_exit)"/>
+        <param name="summary_csv"                  value="$(arg summary_csv)"/>
+        <param name="traj_csv"                     value="$(arg traj_csv)"/>
+        <param name="exp_tag"                      value="$(arg exp_tag)"/>
+    </node>
+</launch>

@@ -66,3 +66,65 @@ target_link_libraries(planner_node
   fusion64
   NLopt::nlopt
 )
+
+add_executable(bench_corridor_time src/bench_corridor_time.cpp)
+target_link_libraries(bench_corridor_time
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
+
+add_executable(bench_table1_corridor src/bench_table1_corridor.cpp)
+target_link_libraries(bench_table1_corridor
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
+
+# --- Innovation A2: Log-Det Volume Surrogate & Clearance-Guided Warm Init ---
+add_executable(bench_a2_corridor src/bench_a2_corridor.cpp)
+target_link_libraries(bench_a2_corridor
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
+
+add_executable(planner_node_a2 src/CORTO_planner_a2_main.cpp)
+target_link_libraries(planner_node_a2
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
+
+# --- Innovation A3: Multi-Criteria Topological Corridor Selection ---
+add_executable(bench_a3_selection src/bench_a3_selection.cpp)
+target_link_libraries(bench_a3_selection
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
+
+add_executable(planner_node_a3 src/CORTO_planner_a3_main.cpp)
+target_link_libraries(planner_node_a3
+  planner
+  ${catkin_LIBRARIES}
+  ${PCL_LIBRARIES}
+  mosek64
+  fusion64
+  NLopt::nlopt
+)
