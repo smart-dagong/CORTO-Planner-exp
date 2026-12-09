@@ -1,0 +1,7 @@
+scenario,method,succ,flight_time_s,flight_time_std,avg_speed_ms,clearance_m,com_time_ms,avg_cor_solve_ms,avg_cor_iters,avg_cor_vol
+sparse,baseline,10/10,6.64,0.46,3.75,0.096,36.51,1.72,74.3,20.83
+sparse,full,10/10,6.72,0.55,3.73,0.098,35.22,1.45,60.7,22.31
+medium,baseline,10/10,6.59,0.54,3.75,0.114,49.16,2.12,73.6,20.83
+medium,full,10/10,6.37,0.86,3.94,0.281,42.9,1.9,61.7,20.37
+dense,baseline,10/10,6.5,0.5,3.68,0.11,61.13,2.23,71.2,15.68
+dense,full,10/10,6.78,0.63,3.64,0.094,59.24,2.05,61.8,14.79

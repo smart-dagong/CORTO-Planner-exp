@@ -1,0 +1,7 @@
+density,method,trials,sel_min_r_m,sel_avg_r_m,sel_vol_m3,sel_socp_time_s,diff_rate_pct
+sparse,Baseline,20,0.291,0.55,17.61,4.44,30.0
+sparse,A3_Full,20,0.318,0.569,18.98,4.54,30.0
+medium,Baseline,20,0.468,0.914,43.43,2.91,0.0
+medium,A3_Full,20,0.468,0.914,43.43,2.91,0.0
+dense,Baseline,20,0.45,0.678,24.69,3.29,15.0
+dense,A3_Full,20,0.465,0.698,26.04,3.32,15.0
